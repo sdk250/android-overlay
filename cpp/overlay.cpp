@@ -1,15 +1,11 @@
 // overlay.cpp：在 SurfaceFlinger 的最顶层创建一个透明、触摸穿透的图层，返回它的 ANativeWindow*
 //
-// 依赖的是 libgui 的私有接口，目前适配了 Android 17（SDK 37）和 Android 10（SDK 29）。
-// 两者的函数签名不同，运行时按“符号是否存在”选择，见 overlay_create。NDK 里没有这些头文件，所以：
-//   - 函数通过 dlsym 按 mangled 名字查找。AArch64 上，C++ 成员函数就是“第一个参数是 this”的普通函数；
+// 依赖 libgui 的私有接口。用哪些符号由 src/gui_symbols.rs 扫描 libgui.so 决定，这里只负责调用：
+//   - 这部分放在 C++ 里，是因为 sp<T> 的返回值要通过 x8 传递（见 Sp），Rust 表达不了；
+//   - AArch64 上，C++ 成员函数就是“第一个参数是 this”的普通函数；
 //   - 对象的真实大小未知，一律用一块“足够大”的清零内存代替，再调用它自己的构造函数；
 //   - 和 libgui 之间只传指针和整数，不传任何 std 类型（libgui 用的是系统 libc++，我们用的是 NDK 的）。
-//
-// 换系统版本后，最可能失效的是 createSurface / apply 的签名，用 llvm-nm -D libgui.so 重新核对。
-// 新适配一个版本时，要先确认它的签名真的和已有分支相同，只是符号名相同还不够。
 #include <android/native_window.h>
-#include <dlfcn.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -34,142 +30,91 @@ struct Sp {
 // 为大小未知的 C++ 对象分配内存。宁大勿小：分配多了只是浪费，分配少了会踩坏堆
 void* blob(size_t n) { return calloc(1, n); }
 
-void* sym(void* lib, const char* name) {
-    void* p = dlsym(lib, name);
-    if (!p) fprintf(stderr, "[overlay] 缺少符号 %s\n", name);
-    return p;
-}
-
 // SurfaceFlinger 的像素格式枚举：PIXEL_FORMAT_RGBA_8888
 constexpr int32_t kPixelFormatRgba8888 = 1;
 
 // ANativeWindow 结构体开头的魔数 '_wnd'（ANDROID_NATIVE_WINDOW_MAGIC）
 constexpr uint32_t kWindowMagic = ('_' << 24) | ('w' << 16) | ('n' << 8) | 'd';
 
+using Ctor = void (*)(void* self);
+using String8Ctor = void (*)(void* self, const char* s);
+using IncStrong = void (*)(const void* self, const void* id);
+// 所有已知版本的 createSurface，前 8 个参数的位置都相同，放在 x0~x7；第 9 个 outTransformHint 放在栈上。
+// 没有第 9 个参数的版本不会去读它，调用方多传一个是安全的（AArch64 上由调用方清理栈）
+using CreateSurface = Sp (*)(void* self, const void* name, uint32_t w, uint32_t h, int32_t format,
+                             uint32_t flags, const void* parent, const void* metadata,
+                             uint32_t* outTransformHint);
+// Transaction 的 setXxx 都返回 Transaction&，我们不用返回值
+using SetLayer = void* (*)(void* self, const Sp* sc, int32_t z);
+using Show = void* (*)(void* self, const Sp* sc);
+using SetTrusted = void* (*)(void* self, const Sp* sc, bool trusted);
+using GetSurface = Sp (*)(void* self);
+// NDK 公开 API（SDK 29 起）。ASurfaceTransaction 就是 Transaction* 强转来的，所以可以直接传给上面的 setXxx。
+// 这样不用依赖 Transaction 的构造函数（SDK 29 上没有导出）和 apply 的签名（各版本不同）
+using TransactionCreate = void* (*)();
+using TransactionApply = void (*)(void* tx);
+
 }  // namespace
+
+// 和 src/window.rs 的 OverlaySymbols 一一对应
+struct OverlaySymbols {
+    uint32_t parent_is_sp;
+    void* client_ctor;
+    void* create_surface;
+    void* metadata_ctor;
+    void* set_layer;
+    void* show;
+    void* set_trusted;  // 可以为空
+    void* get_surface;
+    void* string8_ctor;
+    void* inc_strong;
+    void* transaction_create;
+    void* transaction_apply;
+};
 
 // 创建图层，返回可以交给 vkCreateAndroidSurfaceKHR 的 ANativeWindow*；失败返回 nullptr，原因打印到 stderr。
 //
 // w、h 是图层的尺寸，单位是“逻辑显示坐标”的像素：这个坐标系跟着屏幕旋转，横屏时宽 > 高。
-extern "C" ANativeWindow* overlay_create(uint32_t w, uint32_t h) {
-    void* gui = dlopen("libgui.so", RTLD_NOW);
-    void* utils = dlopen("libutils.so", RTLD_NOW);
-    if (!gui || !utils) {
-        fprintf(stderr, "[overlay] dlopen 失败: %s\n", dlerror());
-        return nullptr;
-    }
-
-    void* android = dlopen("libandroid.so", RTLD_NOW);
-
-    // ---- 两个版本相同的函数 ----
-    using Ctor = void (*)(void* self);
-    using String8Ctor = void (*)(void* self, const char* s);
-    using IncStrong = void (*)(const void* self, const void* id);
-    // Transaction 的 setXxx 都返回 Transaction&，我们不用返回值
-    using SetLayer = void* (*)(void* self, const Sp* sc, int32_t z);
-    using Show = void* (*)(void* self, const Sp* sc);
-    using GetSurface = Sp (*)(void* self);
-
-    auto client_ctor = (Ctor)sym(gui, "_ZN7android21SurfaceComposerClientC1Ev");
-    auto set_layer = (SetLayer)sym(gui,
-        "_ZN7android21SurfaceComposerClient11Transaction8setLayerERKNS_2spINS_14SurfaceControlEEEi");
-    auto show = (Show)sym(gui,
-        "_ZN7android21SurfaceComposerClient11Transaction4showERKNS_2spINS_14SurfaceControlEEE");
-    auto string8_ctor = (String8Ctor)sym(utils, "_ZN7android7String8C1EPKc");
-    auto inc_strong = (IncStrong)sym(utils, "_ZNK7android7RefBase9incStrongEPKv");
-    if (!client_ctor || !set_layer || !show || !string8_ctor || !inc_strong) return nullptr;
-
-    // ---- 两个版本不同的函数 ----
-    // SDK 37：
-    // sp<SurfaceControl> SurfaceComposerClient::createSurface(const String8& name, uint32_t w, uint32_t h,
-    //     PixelFormat format, int32_t flags, const sp<IBinder>& parent, const LayerMetadata& metadata,
-    //     uint32_t* outTransformHint)
-    using CreateSurface37 = Sp (*)(void* self, const void* name, uint32_t w, uint32_t h,
-                                   int32_t format, int32_t flags, const Sp* parent,
-                                   const void* metadata, uint32_t* outTransformHint);
-    using SetTrusted = void* (*)(void* self, const Sp* sc, bool trusted);
-    using Apply37 = int32_t (*)(void* self, bool synchronous, bool oneWay);
-    // SDK 29：
-    // sp<SurfaceControl> SurfaceComposerClient::createSurface(const String8& name, uint32_t w, uint32_t h,
-    //     PixelFormat format, uint32_t flags, SurfaceControl* parent, LayerMetadata metadata)
-    // metadata 虽然是按值传，但它不能平凡拷贝，按 Itanium C++ ABI 传的其实是临时对象的地址，所以也写成指针
-    using CreateSurface29 = Sp (*)(void* self, const void* name, uint32_t w, uint32_t h,
-                                   int32_t format, uint32_t flags, void* parent, void* metadata);
-    using Apply29 = int32_t (*)(void* self, bool synchronous);
-    // NDK 公开 API（SDK 29 起）。Transaction 的默认构造函数在 SDK 29 上是头文件内联的，libgui 没有导出，
-    // 而 ASurfaceTransaction 就是 Transaction* 强转来的，所以借它拿到一个构造好的对象
-    using TransactionCreate = void* (*)();
-
-    auto create37 = (CreateSurface37)dlsym(gui,
-        "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjiiRKNS_2spINS_7IBinderEEERKNS_3gui13LayerMetadataEPj");
-    auto create29 = (CreateSurface29)dlsym(gui,
-        "_ZN7android21SurfaceComposerClient13createSurfaceERKNS_7String8EjjijPNS_14SurfaceControlENS_13LayerMetadataE");
-    if (!create37 && !create29) {
-        fprintf(stderr, "[overlay] 这个系统版本不受支持：libgui 里没有认识的 createSurface\n");
-        return nullptr;
-    }
-
-    Ctor meta_ctor;
-    GetSurface get_surface;
-    void* tx = nullptr;
-    SetTrusted set_trusted = nullptr;
-    Apply37 apply37 = nullptr;
-    Apply29 apply29 = nullptr;
-    if (create37) {
-        meta_ctor = (Ctor)sym(gui, "_ZN7android3gui13LayerMetadataC1Ev");
-        get_surface = (GetSurface)sym(gui, "_ZN7android14SurfaceControl10getSurfaceEv");
-        set_trusted = (SetTrusted)sym(gui,
-            "_ZN7android21SurfaceComposerClient11Transaction17setTrustedOverlayERKNS_2spINS_14SurfaceControlEEEb");
-        apply37 = (Apply37)sym(gui, "_ZN7android21SurfaceComposerClient11Transaction5applyEbb");
-        auto tx_ctor = (Ctor)sym(gui, "_ZN7android21SurfaceComposerClient11TransactionC1Ev");
-        if (!set_trusted || !apply37 || !tx_ctor) return nullptr;
-        tx = blob(0x4000);
-        tx_ctor(tx);
-    } else {
-        meta_ctor = (Ctor)sym(gui, "_ZN7android13LayerMetadataC1Ev");
-        get_surface = (GetSurface)sym(gui, "_ZNK7android14SurfaceControl10getSurfaceEv");
-        apply29 = (Apply29)sym(gui, "_ZN7android21SurfaceComposerClient11Transaction5applyEb");
-        auto tx_create = android ? (TransactionCreate)sym(android, "ASurfaceTransaction_create") : nullptr;
-        if (!apply29 || !tx_create) return nullptr;
-        tx = tx_create();
-    }
-    if (!meta_ctor || !get_surface || !tx) return nullptr;
-
+extern "C" ANativeWindow* overlay_create(uint32_t w, uint32_t h, const OverlaySymbols* s) {
     // ---- 1. 连接 SurfaceFlinger ----
     // 构造函数只初始化成员；真正的连接在 onFirstRef() 里建立，
     // 而 onFirstRef() 由 RefBase 在“第一次 incStrong”时调用，所以这里手动 incStrong 一次
     void* client = blob(0x1000);
-    client_ctor(client);
-    inc_strong(client, client);
+    reinterpret_cast<Ctor>(s->client_ctor)(client);
+    reinterpret_cast<IncStrong>(s->inc_strong)(client, client);
 
     // ---- 2. 创建图层 ----
     // flags = 0：不加 eOpaque，SurfaceFlinger 才会按像素的 alpha 混合（Vulkan 侧对应 compositeAlpha = INHERIT）
     // parent 为空：作为根图层。只有拥有 SurfaceFlinger 特权的进程才能这样做（root，或者有
     // ACCESS_SURFACE_FLINGER 权限的 shell 用户）
     void* name = blob(0x40);
-    string8_ctor(name, "mc-esp-overlay");
+    reinterpret_cast<String8Ctor>(s->string8_ctor)(name, "mc-esp-overlay");
     void* metadata = blob(0x400);
-    meta_ctor(metadata);
+    reinterpret_cast<Ctor>(s->metadata_ctor)(metadata);
     Sp no_parent;
-    Sp sc = create37
-        ? create37(client, name, w, h, kPixelFormatRgba8888, 0, &no_parent, metadata, nullptr)
-        : create29(client, name, w, h, kPixelFormatRgba8888, 0, nullptr, metadata);
+    const void* parent = s->parent_is_sp ? &no_parent : nullptr;
+    Sp sc = reinterpret_cast<CreateSurface>(s->create_surface)(
+        client, name, w, h, kPixelFormatRgba8888, 0, parent, metadata, nullptr);
     if (!sc.ptr) {
         fprintf(stderr, "[overlay] createSurface 返回空\n");
         return nullptr;
     }
 
     // ---- 3. 用一个事务设置图层属性 ----
-    set_layer(tx, &sc, 0x7FFFFFFF);  // z 序最大：盖在所有窗口上面
-    show(tx, &sc);
+    void* tx = reinterpret_cast<TransactionCreate>(s->transaction_create)();
+    if (!tx) {
+        fprintf(stderr, "[overlay] ASurfaceTransaction_create 返回空\n");
+        return nullptr;
+    }
+    reinterpret_cast<SetLayer>(s->set_layer)(tx, &sc, 0x7FFFFFFF);  // z 序最大：盖在所有窗口上面
+    reinterpret_cast<Show>(s->show)(tx, &sc);
     // 标记为可信覆盖层。Android 12+ 会丢弃“穿过不可信且不透明度 > 0.8 的覆盖层”的触摸（防点击劫持）。
-    // 我们的图层属于 uid 0，对游戏来说是别人的覆盖层，不标记的话游戏收不到任何触摸。SDK 29 没有这个限制
-    if (set_trusted) set_trusted(tx, &sc, true);
-    int32_t err = apply37 ? apply37(tx, false, false) : apply29(tx, false);
-    if (err != 0) fprintf(stderr, "[overlay] Transaction::apply 返回 %d\n", err);
+    // 我们的图层属于 uid 0，对游戏来说是别人的覆盖层，不标记的话游戏收不到任何触摸。SDK 29 没有这个接口，也没有这个限制
+    if (s->set_trusted) reinterpret_cast<SetTrusted>(s->set_trusted)(tx, &sc, true);
+    reinterpret_cast<TransactionApply>(s->transaction_apply)(tx);
 
     // ---- 4. 取出 Surface，在其中定位 ANativeWindow ----
-    Sp surface = get_surface(sc.ptr);
+    Sp surface = reinterpret_cast<GetSurface>(s->get_surface)(sc.ptr);
     if (!surface.ptr) {
         fprintf(stderr, "[overlay] getSurface 返回空\n");
         return nullptr;

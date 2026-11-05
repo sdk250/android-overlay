@@ -28,20 +28,26 @@ loop {
 
 ## 兼容性
 
-图层依赖 `libgui.so` 的私有接口，不同系统版本的函数签名不同。`cpp/overlay.cpp` 按符号是否存在选择调用方式。
+图层依赖 `libgui.so` 的私有接口，不同系统版本的函数签名不同。运行时会扫描 `libgui.so` 的导出符号，从 `createSurface` 的 mangled 参数列表确定调用方式（`src/gui_symbols.rs`）。只接受完全认识的形状，否则报错退出并列出候选符号。
 
 | 系统 | 架构 | 验证环境 |
 |---|---|---|
 | Android 17（SDK 37） | arm64 | SDK 模拟器（真机只验证过拆分前的代码） |
+| Android 16（SDK 36） | arm64 | SDK 模拟器 |
+| Android 13（SDK 33） | arm64 | SDK 模拟器 |
 | Android 10（SDK 29） | arm64 | SDK 模拟器 |
 
-其他版本没有适配，也可能符号名相同但行为不同。换系统版本或厂商 ROM 后，最可能失效的是 `createSurface` 和 `apply` 的签名，可以用 `llvm-nm -D libgui.so` 重新核对。
+其他版本没有验证过，也可能符号名相同但行为不同。可以把设备上的 `libgui.so` 拉下来，不运行程序先看扫描结果：
+
+```sh
+GUI_SO=/path/libgui.so cargo test --lib offline -- --ignored --nocapture
+```
 
 ## 构建和测试
 
 ```sh
 cargo ndk -t arm64-v8a -P 29 build --release   # 在 Android 目标上构建
-cargo test --lib                               # 在开发机上运行屏幕尺寸解析的单元测试
+cargo test --lib                               # 在开发机上运行单元测试
 ```
 
 `examples/test_pattern.rs` 用来检查图层是否铺满屏幕：贴着四边画红框，对角线从四个角出发，正中显示屏幕尺寸。

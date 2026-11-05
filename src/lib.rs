@@ -20,6 +20,7 @@
 
 mod display;
 mod error;
+mod gui_symbols;
 mod renderer;
 mod vsync;
 mod window;
