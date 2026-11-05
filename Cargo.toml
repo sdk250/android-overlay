@@ -1,0 +1,15 @@
+[package]
+name = "android-overlay"
+version = "0.1.0"
+edition = "2024"
+description = "在 Android 最顶层画透明、触摸穿透的 2D 图形（SurfaceFlinger 图层 + Vulkan + Dear ImGui）"
+
+[dependencies]
+ash = "0.38.0"
+imgui = "0.12"
+imgui-rs-vulkan-renderer = "1.16"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[build-dependencies]
+cc = "1.6.0"
