@@ -22,18 +22,23 @@ mod display;
 mod error;
 mod gui_symbols;
 mod renderer;
+mod touch;
 mod vsync;
 mod window;
 
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use ash::vk;
 use tracing::info;
 
 pub use error::{ Error, Result };
+/// ImGui。和 `end_frame_with` 配合，用来画窗口和控件
+pub use imgui;
 pub use renderer::{ Frame, Shape };
 
 use renderer::Renderer;
+use touch::Touch;
 use vsync::Pacer;
 
 
@@ -44,6 +49,8 @@ use vsync::Pacer;
 pub struct Overlay {
     renderer: Renderer,
     pacer: Pacer,
+    /// 调用 `enable_touch` 之后才有
+    touch: Option<Receiver<Touch>>,
 }
 
 impl Overlay {
@@ -58,7 +65,16 @@ impl Overlay {
         let renderer = Renderer::new(window, width, height)?;
         let pacer = Pacer::new(renderer.present_mode == vk::PresentModeKHR::MAILBOX, fallback_fps);
         info!("frame pacing: {}", pacer.describe());
-        Ok(Self { renderer, pacer })
+        Ok(Self { renderer, pacer, touch: None })
+    }
+
+    /// 开始读取触摸屏，让 ImGui 窗口能响应手指
+    ///
+    /// 只是旁路监听：图层仍然是触摸穿透的，按在 ImGui 窗口上时，下面的应用同样会收到这次触摸。
+    /// 需要能读 /dev/input（root，或者 input 组的 shell 用户）。
+    pub fn enable_touch(&mut self) -> Result<()> {
+        self.touch = Some(touch::spawn()?);
+        Ok(())
     }
 
     /// 绘制坐标系的尺寸 (宽, 高)，单位像素。原点在左上角，x 向右、y 向下
@@ -81,7 +97,22 @@ impl Overlay {
 
     /// 结束一帧：整屏清成透明，画出所有图形并显示
     pub fn end_frame(&mut self, frame: Frame, shapes: &[Shape]) -> Result<()> {
-        self.renderer.end_frame(frame, shapes)
+        self.end_frame_with(frame, shapes, |_| {})
+    }
+
+    /// 和 `end_frame` 一样，另外用 `build` 画 ImGui 窗口和控件。窗口盖在 `shapes` 上面
+    pub fn end_frame_with(&mut self, frame: Frame, shapes: &[Shape], build: impl FnOnce(&imgui::Ui)) -> Result<()> {
+        if let Some(rx) = &self.touch {
+            let io = self.renderer.io_mut();
+            for touch in rx.try_iter() {
+                match touch {
+                    Touch::Move(pos) => io.add_mouse_pos_event(pos),
+                    Touch::Down => io.add_mouse_button_event(imgui::MouseButton::Left, true),
+                    Touch::Up => io.add_mouse_button_event(imgui::MouseButton::Left, false),
+                }
+            }
+        }
+        self.renderer.end_frame(frame, shapes, build)
     }
 
     /// 画一帧 = `begin_frame` + `end_frame`

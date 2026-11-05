@@ -19,6 +19,23 @@ loop {
 }
 ```
 
+## ImGui 窗口和触摸
+
+`Overlay::end_frame_with` 可以画 ImGui 窗口和控件，`Overlay::enable_touch` 让它们响应手指：
+
+```rust
+overlay.enable_touch()?;
+
+let frame = overlay.begin_frame()?;
+overlay.end_frame_with(frame, &shapes, |ui| {
+    ui.window("Menu").build(|| {
+        if ui.button("Click me") { /* ... */ }
+    });
+})?;
+```
+
+触摸是直接读 `/dev/input` 得到的，只监听、不拦截：图层仍然是触摸穿透的，按在 ImGui 窗口上时，下面的应用同样会收到这次触摸。只支持第一根手指，以及有 `ABS_MT_SLOT` 的触摸屏。
+
 ## 屏幕尺寸
 
 启动时向 SurfaceFlinger 查询一次（`getDisplayState` 的 `layerStackSpaceRect`，Android 10 上是 `getDisplayInfo` 的 `viewportW`、`viewportH`），它已经反映了 `wm size` 的设置。结构体布局是写死的，读到不合理的值就报错退出。取长边作为宽。字号按屏幕高度缩放，线宽由调用方决定。
@@ -32,7 +49,7 @@ loop {
 
 | 系统 | 架构 | 验证环境 |
 |---|---|---|
-| Android 17（SDK 37） | arm64 | SDK 模拟器（真机只验证过拆分前的代码） |
+| Android 17（SDK 37） | arm64 | SDK 模拟器；真机只测过 ImGui 示例 |
 | Android 16（SDK 36） | arm64 | SDK 模拟器 |
 | Android 13（SDK 33） | arm64 | SDK 模拟器 |
 | Android 10（SDK 29） | arm64 | SDK 模拟器 |

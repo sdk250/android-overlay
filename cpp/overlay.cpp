@@ -80,7 +80,8 @@ struct DisplaySymbols {
     void* display_info;
 };
 
-// 查询第一个物理屏幕（内置屏）的尺寸，写入 out[0]、out[1]。这里不检查值是否合理，由调用方负责
+// 查询第一个物理屏幕（内置屏）的状态，写入 out[0] 宽、out[1] 高、out[2] 旋转（0~3，每级 90°）。
+// 这里不检查值是否合理，由调用方负责
 extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
     // std::vector<PhysicalDisplayId> 的元素是一个 uint64_t。这是唯一跨库传递的 std 类型：
     // 系统的 libc++ 和 NDK 的布局相同，都是 3 个指针，也同样要通过 x8 返回（见 Sp）。
@@ -109,9 +110,9 @@ extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
     }
 
     auto* buffer = static_cast<uint32_t*>(blob(0x400));
-    // ui::DisplayState { LayerStack; Rotation; Size layerStackSpaceRect; }：跟着旋转，也反映 wm size 的设置
+    // ui::DisplayState { LayerStack; Rotation; Size layerStackSpaceRect; }：尺寸跟着旋转，也反映 wm size 的设置
     // Android 10 的 DisplayInfo：开头的 w、h 是物理尺寸，既不跟着旋转，也不反映 wm size。
-    // 要用的是偏移 48 处的 viewportW、viewportH，它们的含义和 layerStackSpaceRect 相同
+    // 要用的是偏移 48 处的 viewportW、viewportH，它们的含义和 layerStackSpaceRect 相同。旋转是偏移 24 处的一个字节
     void* query = s->display_state ? s->display_state : s->display_info;
     const size_t index = s->display_state ? 2 : 12;
     int32_t err = reinterpret_cast<QueryDisplay>(query)(&token, buffer);
@@ -122,6 +123,7 @@ extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
     }
     out[0] = buffer[index];
     out[1] = buffer[index + 1];
+    out[2] = s->display_state ? buffer[1] : (buffer[6] & 0xFF);
     free(buffer);
     return true;
 }

@@ -37,8 +37,19 @@ struct DisplaySymbols {
 }
 
 unsafe extern "C" {
-    /// 定义在 cpp/overlay.cpp。成功时写入 (宽, 高) 并返回 true，失败原因打印在 stderr
+    /// 定义在 cpp/overlay.cpp。成功时写入 [宽, 高, 旋转] 并返回 true，失败原因打印在 stderr
     fn overlay_display_size(symbols: *const DisplaySymbols, out: *mut u32) -> bool;
+}
+
+
+/// 屏幕当前的状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct State {
+    /// 当前方向的逻辑尺寸
+    pub width: u32,
+    pub height: u32,
+    /// 相对自然方向的旋转，0~3，每级 90°
+    pub rotation: u32,
 }
 
 
@@ -47,6 +58,12 @@ unsafe extern "C" {
 /// 图层的位置和大小用的是“逻辑显示坐标”：它跟着屏幕旋转。查询结果是当前方向的尺寸，
 /// 这里直接取长边作为宽。这样即使启动时手机还是竖屏，之后进入横屏应用时图层也是对的。
 pub(crate) fn landscape_size() -> Result<(u32, u32)> {
+    let state = query()?;
+    Ok((state.width.max(state.height), state.width.min(state.height)))
+}
+
+/// 向 SurfaceFlinger 查询屏幕当前的状态
+pub(crate) fn query() -> Result<State> {
     let gui = open("libgui.so")?;
     let optional = |name: &str| symbol(gui, name).unwrap_or(null_mut());
 
@@ -61,36 +78,35 @@ pub(crate) fn landscape_size() -> Result<(u32, u32)> {
         return Err(Error(MODULE, "libgui has neither getDisplayState nor getDisplayInfo".into()));
     }
 
-    let mut size = [0u32; 2];
-    if !unsafe { overlay_display_size(&symbols, size.as_mut_ptr()) } {
-        return Err(Error(MODULE, "cannot query the display size, see stderr.".into()));
+    let mut out = [0u32; 3];
+    if !unsafe { overlay_display_size(&symbols, out.as_mut_ptr()) } {
+        return Err(Error(MODULE, "cannot query the display state, see stderr.".into()));
     }
-    to_landscape(size[0], size[1])
-        .ok_or_else(|| Error(MODULE, format!("implausible display size {}x{}", size[0], size[1]).into()))
+    validate(out).ok_or_else(|| Error(MODULE, format!("implausible display state {out:?}").into()))
 }
 
-/// 检查尺寸是否合理，并把长边作为宽
-fn to_landscape(a: u32, b: u32) -> Option<(u32, u32)> {
-    let valid = |side: u32| (1..=MAX_SIDE).contains(&side);
-    (valid(a) && valid(b)).then_some((a.max(b), a.min(b)))
+/// 检查读出来的值是否合理
+fn validate([width, height, rotation]: [u32; 3]) -> Option<State> {
+    let side = |v: u32| (1..=MAX_SIDE).contains(&v);
+    (side(width) && side(height) && rotation <= 3).then_some(State { width, height, rotation })
 }
 
 
 #[cfg(test)]
 mod tests {
-    use super::to_landscape;
+    use super::{ State, validate };
 
     #[test]
-    fn long_side_becomes_width() {
-        assert_eq!(to_landscape(1080, 2400), Some((2400, 1080)));
-        assert_eq!(to_landscape(2400, 1080), Some((2400, 1080)));
+    fn accepts_plausible_states() {
+        assert_eq!(validate([2400, 1080, 1]), Some(State { width: 2400, height: 1080, rotation: 1 }));
     }
 
     #[test]
-    fn rejects_implausible_sizes() {
-        assert_eq!(to_landscape(0, 2400), None);
-        assert_eq!(to_landscape(1080, 0), None);
-        assert_eq!(to_landscape(u32::MAX, 1080), None);   // 负数读成 u32
-        assert_eq!(to_landscape(16385, 1080), None);
+    fn rejects_implausible_states() {
+        assert_eq!(validate([0, 2400, 0]), None);
+        assert_eq!(validate([1080, 0, 0]), None);
+        assert_eq!(validate([u32::MAX, 1080, 0]), None);   // 负数读成 u32
+        assert_eq!(validate([16385, 1080, 0]), None);
+        assert_eq!(validate([1080, 2400, 4]), None);
     }
 }

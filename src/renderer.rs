@@ -324,6 +324,8 @@ impl Renderer {
                 }]);
             }
         }
+        // ImGui 窗口的边距、控件尺寸默认是按 13 像素的字号设计的，要跟着字号放大，手指才点得到
+        imgui.style_mut().scale_all_sizes(font_size / 13.0);
         // in_flight_frames = 1：我们只有一个命令缓冲和一个 fence，每帧开始前都等上一帧做完，
         // 所以顶点缓冲也只需要一份
         let gui = imgui_rs_vulkan_renderer::Renderer::with_default_allocator(
@@ -357,8 +359,13 @@ impl Renderer {
         Ok(Frame { image_index: idx })
     }}
 
-    /// 结束一帧：整屏清成透明，画出所有图形，提交并显示
-    pub fn end_frame(&mut self, frame: Frame, shapes: &[Shape]) -> Result<()> { unsafe {
+    /// ImGui 的输入状态，用来喂触摸事件
+    pub(crate) fn io_mut(&mut self) -> &mut imgui::Io {
+        self.imgui.io_mut()
+    }
+
+    /// 结束一帧：整屏清成透明，画出所有图形和 `build` 里的 ImGui 窗口，提交并显示
+    pub(crate) fn end_frame(&mut self, frame: Frame, shapes: &[Shape], build: impl FnOnce(&imgui::Ui)) -> Result<()> { unsafe {
         let idx = frame.image_index;
 
         // ImGui 生成本帧的顶点数据（纯 CPU 工作）
@@ -371,6 +378,8 @@ impl Renderer {
             for shape in shapes {
                 record_shape(ui, &list, shape);
             }
+            drop(list);
+            build(ui);
         }
         let draw_data = self.imgui.render();
 
