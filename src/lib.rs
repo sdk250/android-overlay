@@ -8,12 +8,12 @@
 //! let mut overlay = Overlay::fullscreen(120.0)?;
 //! let (w, h) = overlay.size();
 //! loop {
-//!     // 等垂直同步、拿交换链图像。要显示的数据在这之后再准备，才是最新的
-//!     let frame = overlay.begin_frame()?;
-//!     let shapes = [Shape::Line {
-//!         from: [0.0, 0.0], to: [w as f32, h as f32], color: [1.0, 0.0, 0.0, 1.0], thickness: 3.0,
-//!     }];
-//!     overlay.end_frame(frame, &shapes)?;
+//!     overlay.frame(|frame| {
+//!         // 回调在等完垂直同步之后才执行。要显示的数据在这里准备，才是最新的
+//!         frame.draw(&[Shape::Line {
+//!             from: [0.0, 0.0], to: [w as f32, h as f32], color: [1.0, 0.0, 0.0, 1.0], thickness: 3.0,
+//!         }]);
+//!     })?;
 //! }
 //! # Ok::<(), android_overlay::Error>(())
 //! ```
@@ -33,7 +33,7 @@ use ash::vk;
 use tracing::info;
 
 pub use error::{ Error, Result };
-/// ImGui。和 `end_frame_with` 配合，用来画窗口和控件
+/// ImGui。和 `Frame::ui` 配合，用来画窗口和控件
 pub use imgui;
 pub use renderer::{ Frame, Shape };
 
@@ -87,21 +87,12 @@ impl Overlay {
         self.pacer.frame_interval()
     }
 
-    /// 开始一帧：等到下一次垂直同步，再拿一张交换链图像
+    /// 画一帧：等到下一次垂直同步，拿一张交换链图像，执行 `build`，然后整屏清成透明，把 `build` 画的内容显示出来
     ///
-    /// 成功后必须调用一次 `end_frame` 把图像交回去，否则交换链会被耗尽
-    pub fn begin_frame(&mut self) -> Result<Frame> {
+    /// 返回 `build` 的返回值。`build` 什么都不画时，显示的就是一帧空画面
+    pub fn frame<T>(&mut self, build: impl FnOnce(&Frame) -> T) -> Result<T> {
         self.pacer.wait();
-        self.renderer.begin_frame()
-    }
-
-    /// 结束一帧：整屏清成透明，画出所有图形并显示
-    pub fn end_frame(&mut self, frame: Frame, shapes: &[Shape]) -> Result<()> {
-        self.end_frame_with(frame, shapes, |_| {})
-    }
-
-    /// 和 `end_frame` 一样，另外用 `build` 画 ImGui 窗口和控件。窗口盖在 `shapes` 上面
-    pub fn end_frame_with(&mut self, frame: Frame, shapes: &[Shape], build: impl FnOnce(&imgui::Ui)) -> Result<()> {
+        let image = self.renderer.acquire()?;
         if let Some(rx) = &self.touch {
             let io = self.renderer.io_mut();
             for touch in rx.try_iter() {
@@ -112,12 +103,6 @@ impl Overlay {
                 }
             }
         }
-        self.renderer.end_frame(frame, shapes, build)
-    }
-
-    /// 画一帧 = `begin_frame` + `end_frame`
-    pub fn draw(&mut self, shapes: &[Shape]) -> Result<()> {
-        let frame = self.begin_frame()?;
-        self.end_frame(frame, shapes)
+        self.renderer.render(image, build)
     }
 }

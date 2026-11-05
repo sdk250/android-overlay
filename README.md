@@ -13,21 +13,23 @@ let mut overlay = Overlay::fullscreen(120.0)?;   // 参数是后备帧率
 let (w, h) = overlay.size();                     // 绘制坐标系的尺寸
 
 loop {
-    let frame = overlay.begin_frame()?;          // 等垂直同步、拿交换链图像
-    let shapes = [/* Rect / Line / Quad / Circle / Text */];
-    overlay.end_frame(frame, &shapes)?;          // begin_frame 成功后必须调用
+    overlay.frame(|frame| {                      // 等完垂直同步才执行，结束后自动提交并显示
+        let shapes = [/* Rect / Line / Quad / Circle / Text */];
+        frame.draw(&shapes);
+    })?;
 }
 ```
 
 ## ImGui 窗口和触摸
 
-`Overlay::end_frame_with` 可以画 ImGui 窗口和控件，`Overlay::enable_touch` 让它们响应手指：
+`Frame::ui` 可以画 ImGui 窗口和控件，`Overlay::enable_touch` 让它们响应手指：
 
 ```rust
 overlay.enable_touch()?;
 
-let frame = overlay.begin_frame()?;
-overlay.end_frame_with(frame, &shapes, |ui| {
+overlay.frame(|frame| {
+    frame.draw(&shapes);                         // 图形总是在窗口下面
+    let ui = frame.ui();
     ui.window("Menu").build(|| {
         if ui.button("Click me") { /* ... */ }
     });

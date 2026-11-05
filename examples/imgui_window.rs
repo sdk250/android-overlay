@@ -23,8 +23,8 @@ fn main() -> Result<()> {
 
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(seconds) {
-        let frame = overlay.begin_frame()?;
-        overlay.end_frame_with(frame, &[], |ui| {
+        overlay.frame(|frame| {
+            let ui = frame.ui();
             ui.window("ImGui Test")
                 .position([w * 0.1, h * 0.1], Condition::FirstUseEver)
                 .size([h * 0.7, h * 0.4], Condition::FirstUseEver)

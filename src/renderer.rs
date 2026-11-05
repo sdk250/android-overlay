@@ -47,9 +47,24 @@ pub enum Shape {
 }
 
 
-/// begin_frame 拿到的交换链图像，交给 end_frame 使用
-pub struct Frame {
-    image_index: u32,
+/// 正在画的一帧，由 `Overlay::frame` 传给回调
+pub struct Frame<'a> {
+    ui: &'a imgui::Ui,
+}
+
+impl<'a> Frame<'a> {
+    /// 画一组图形。可以调用多次，后画的盖在先画的上面；所有图形都在 ImGui 窗口下面
+    pub fn draw(&self, shapes: &[Shape]) {
+        let list = self.ui.get_background_draw_list();
+        for shape in shapes {
+            record_shape(self.ui, &list, shape);
+        }
+    }
+
+    /// 用来画 ImGui 窗口和控件
+    pub fn ui(&self) -> &'a imgui::Ui {
+        self.ui
+    }
 }
 
 
@@ -59,7 +74,7 @@ fn vk_err(what: &'static str) -> impl Fn(vk::Result) -> Error {
 }
 
 
-/// 持有所有 Vulkan 对象。创建一次，每帧调用 `begin_frame` + `end_frame`
+/// 持有所有 Vulkan 对象。创建一次，每帧调用 `acquire` + `render`
 ///
 /// 字段顺序就是创建顺序，`Drop` 里按相反顺序销毁。
 pub(crate) struct Renderer {
@@ -90,7 +105,7 @@ pub(crate) struct Renderer {
     last_frame: std::time::Instant,
     /// 交换链图像尺寸，等于图层尺寸
     pub extent: vk::Extent2D,
-    /// 实际使用的显示模式。MAILBOX 时 begin_frame 不会等垂直同步，调用方要自己控制帧率
+    /// 实际使用的显示模式。MAILBOX 时 acquire 不会等垂直同步，调用方要自己控制帧率
     pub present_mode: vk::PresentModeKHR,
 }
 
@@ -340,11 +355,11 @@ impl Renderer {
         })
     }}
 
-    /// 开始一帧：等上一帧的 GPU 工作结束，再向交换链要一张空闲图像
+    /// 等上一帧的 GPU 工作结束，再向交换链要一张空闲图像，返回它的序号
     ///
-    /// FIFO 模式下这里可能阻塞到下一次垂直同步。所以要在它**之后**再读游戏内存，
-    /// 提交给 GPU 的才是最新的数据。返回值交给 end_frame
-    pub fn begin_frame(&mut self) -> Result<Frame> { unsafe {
+    /// FIFO 模式下这里可能阻塞到下一次垂直同步。成功后必须调用 `render` 把图像交回去，
+    /// 否则交换链会被耗尽
+    pub(crate) fn acquire(&mut self) -> Result<u32> { unsafe {
         let d = &self.device;
 
         // ① 等上一帧的 GPU 工作结束，命令缓冲才能重录
@@ -356,7 +371,7 @@ impl Renderer {
             .acquire_next_image(self.swapchain, u64::MAX, self.image_ready, vk::Fence::null())
             .map_err(vk_err("acquire_next_image"))?;
         d.reset_fences(&[self.in_flight]).map_err(vk_err("reset_fences"))?;
-        Ok(Frame { image_index: idx })
+        Ok(idx)
     }}
 
     /// ImGui 的输入状态，用来喂触摸事件
@@ -364,23 +379,13 @@ impl Renderer {
         self.imgui.io_mut()
     }
 
-    /// 结束一帧：整屏清成透明，画出所有图形和 `build` 里的 ImGui 窗口，提交并显示
-    pub(crate) fn end_frame(&mut self, frame: Frame, shapes: &[Shape], build: impl FnOnce(&imgui::Ui)) -> Result<()> { unsafe {
-        let idx = frame.image_index;
-
+    /// 整屏清成透明，画出 `build` 里的内容，提交并显示。返回 `build` 的返回值
+    pub(crate) fn render<T>(&mut self, idx: u32, build: impl FnOnce(&Frame) -> T) -> Result<T> { unsafe {
         // ImGui 生成本帧的顶点数据（纯 CPU 工作）
         let now = std::time::Instant::now();
         self.imgui.io_mut().delta_time = (now - self.last_frame).as_secs_f32().max(1e-4);
         self.last_frame = now;
-        {
-            let ui = self.imgui.new_frame();
-            let list = ui.get_background_draw_list();
-            for shape in shapes {
-                record_shape(ui, &list, shape);
-            }
-            drop(list);
-            build(ui);
-        }
+        let output = build(&Frame { ui: self.imgui.new_frame() });
         let draw_data = self.imgui.render();
 
         let d = &self.device;
@@ -430,7 +435,7 @@ impl Renderer {
                 .swapchains(&swapchains)
                 .image_indices(&indices),
         ).map_err(vk_err("queue_present"))?;
-        Ok(())
+        Ok(output)
     }}
 }
 

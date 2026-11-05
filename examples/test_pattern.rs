@@ -34,7 +34,7 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let mut frames = 0u32;
     while start.elapsed() < Duration::from_secs(seconds) {
-        overlay.draw(&shapes)?;
+        overlay.frame(|frame| frame.draw(&shapes))?;
         frames += 1;
     }
     println!("{frames} frames, {:.1} fps", frames as f32 / start.elapsed().as_secs_f32());

@@ -64,8 +64,8 @@ impl Vsync {
 
 /// 渲染循环的节奏控制：每帧开始前调用一次 `wait`
 ///
-/// - MAILBOX：begin_frame 不等垂直同步，优先跟着 AChoreographer 走，拿不到时按固定帧率 sleep；
-/// - FIFO：begin_frame 本身就会等垂直同步，这里什么都不做。
+/// - MAILBOX：拿交换链图像时不等垂直同步，优先跟着 AChoreographer 走，拿不到时按固定帧率 sleep；
+/// - FIFO：拿交换链图像时本身就会等垂直同步，这里什么都不做。
 pub struct Pacer {
     vsync: Option<Vsync>,
     sleep_interval: Option<std::time::Duration>,
