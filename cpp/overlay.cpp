@@ -7,6 +7,7 @@
 //   - 和 libgui 之间只传指针和整数，不传任何 std 类型（libgui 用的是系统 libc++，我们用的是 NDK 的）。
 #include <android/native_window.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -98,18 +99,24 @@ extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
     using PhysicalToken = Sp (*)(uint64_t id);
     using QueryDisplay = int32_t (*)(const Sp* token, void* out);
 
-    // 触摸线程和屏幕监视线程都会调用这里；函数内 static 的初始化是线程安全的
-    static const Sp token = [s] {
+    // 触摸线程和屏幕监视线程都会调用这里，所以用原子变量。两个线程同时第一次进来时只是多泄漏一次，拿到的是同一个 token。
+    // 不要写成函数内 static：它要用 C++ 运行时的 __cxa_guard_*，程序会因此依赖 libc++_shared.so
+    static std::atomic<void*> cached{nullptr};
+    Sp token;
+    token.ptr = cached.load();
+    if (!token.ptr) {
         IdList ids = reinterpret_cast<PhysicalIds>(s->physical_ids)();
         if (ids.begin == ids.end) {
             fprintf(stderr, "[overlay] 没有物理屏幕\n");
-            return Sp();
+            return false;
         }
-        return reinterpret_cast<PhysicalToken>(s->physical_token)(*ids.begin);
-    }();
-    if (!token.ptr) {
-        fprintf(stderr, "[overlay] getPhysicalDisplayToken 返回空\n");
-        return false;
+        Sp found = reinterpret_cast<PhysicalToken>(s->physical_token)(*ids.begin);
+        if (!found.ptr) {
+            fprintf(stderr, "[overlay] getPhysicalDisplayToken 返回空\n");
+            return false;
+        }
+        cached.store(found.ptr);
+        token.ptr = found.ptr;
     }
 
     auto* buffer = static_cast<uint32_t*>(blob(0x400));
