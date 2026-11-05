@@ -48,14 +48,14 @@ unsafe extern "C" {
 }
 
 
-fn open(name: &str) -> Result<*mut c_void> {
+pub(crate) fn open(name: &str) -> Result<*mut c_void> {
     let c = CString::new(name).expect("library name has no NUL");
     let lib = unsafe { dlopen(c.as_ptr(), RTLD_NOW) };
     if lib.is_null() { return Err(Error(MODULE, format!("dlopen {name} failed").into())); }
     Ok(lib)
 }
 
-fn symbol(lib: *mut c_void, name: &str) -> Result<*mut c_void> {
+pub(crate) fn symbol(lib: *mut c_void, name: &str) -> Result<*mut c_void> {
     let c = CString::new(name).expect("symbol name has no NUL");
     let p = unsafe { dlsym(lib, c.as_ptr()) };
     if p.is_null() { return Err(Error(MODULE, format!("dlsym {name} failed").into())); }

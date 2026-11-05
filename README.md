@@ -21,7 +21,7 @@ loop {
 
 ## 屏幕尺寸
 
-启动时运行一次 `cmd window size`，优先使用 `Override size`，其次是 `Physical size`，并取长边作为宽。字号按屏幕高度缩放，线宽由调用方决定。
+启动时向 SurfaceFlinger 查询一次（`getDisplayState` 的 `layerStackSpaceRect`，Android 10 上是 `getDisplayInfo` 的 `viewportW`、`viewportH`），它已经反映了 `wm size` 的设置。结构体布局是写死的，读到不合理的值就报错退出。取长边作为宽。字号按屏幕高度缩放，线宽由调用方决定。
 
 - 覆盖层固定为横屏，不支持竖屏。
 - 运行中改变系统分辨率后，要重启程序才会更新。

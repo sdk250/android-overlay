@@ -72,6 +72,60 @@ struct OverlaySymbols {
     void* transaction_apply;
 };
 
+// 和 src/display.rs 的 DisplaySymbols 一一对应
+struct DisplaySymbols {
+    void* physical_ids;
+    void* physical_token;
+    void* display_state;
+    void* display_info;
+};
+
+// 查询第一个物理屏幕（内置屏）的尺寸，写入 out[0]、out[1]。这里不检查值是否合理，由调用方负责
+extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
+    // std::vector<PhysicalDisplayId> 的元素是一个 uint64_t。这是唯一跨库传递的 std 类型：
+    // 系统的 libc++ 和 NDK 的布局相同，都是 3 个指针，也同样要通过 x8 返回（见 Sp）。
+    // 内存是系统的 libc++ 分配的，不归我们释放，只查询一次，泄漏可以接受
+    struct IdList {
+        uint64_t* begin = nullptr;
+        uint64_t* end = nullptr;
+        uint64_t* capacity = nullptr;
+        IdList() = default;
+        IdList(const IdList& o) : begin(o.begin), end(o.end), capacity(o.capacity) {}
+        ~IdList() {}
+    };
+    using PhysicalIds = IdList (*)();
+    using PhysicalToken = Sp (*)(uint64_t id);
+    using QueryDisplay = int32_t (*)(const Sp* token, void* out);
+
+    IdList ids = reinterpret_cast<PhysicalIds>(s->physical_ids)();
+    if (ids.begin == ids.end) {
+        fprintf(stderr, "[overlay] 没有物理屏幕\n");
+        return false;
+    }
+    Sp token = reinterpret_cast<PhysicalToken>(s->physical_token)(*ids.begin);
+    if (!token.ptr) {
+        fprintf(stderr, "[overlay] getPhysicalDisplayToken 返回空\n");
+        return false;
+    }
+
+    auto* buffer = static_cast<uint32_t*>(blob(0x400));
+    // ui::DisplayState { LayerStack; Rotation; Size layerStackSpaceRect; }：跟着旋转，也反映 wm size 的设置
+    // Android 10 的 DisplayInfo：开头的 w、h 是物理尺寸，既不跟着旋转，也不反映 wm size。
+    // 要用的是偏移 48 处的 viewportW、viewportH，它们的含义和 layerStackSpaceRect 相同
+    void* query = s->display_state ? s->display_state : s->display_info;
+    const size_t index = s->display_state ? 2 : 12;
+    int32_t err = reinterpret_cast<QueryDisplay>(query)(&token, buffer);
+    if (err != 0) {
+        fprintf(stderr, "[overlay] 查询屏幕信息返回 %d\n", err);
+        free(buffer);
+        return false;
+    }
+    out[0] = buffer[index];
+    out[1] = buffer[index + 1];
+    free(buffer);
+    return true;
+}
+
 // 创建图层，返回可以交给 vkCreateAndroidSurfaceKHR 的 ANativeWindow*；失败返回 nullptr，原因打印到 stderr。
 //
 // w、h 是图层的尺寸，单位是“逻辑显示坐标”的像素：这个坐标系跟着屏幕旋转，横屏时宽 > 高。
