@@ -17,7 +17,8 @@ fn main() -> Result<()> {
     let (width, height) = overlay.size();
     println!("overlay size: {width}x{height}");
 
-    let (w, h) = (width as f32, height as f32);
+    // 窗口的初始位置和大小按短边算，横屏和竖屏都放得下
+    let side = width.min(height) as f32;
     let mut clicks = 0u32;
     let mut value = 0.5f32;
 
@@ -26,8 +27,8 @@ fn main() -> Result<()> {
         overlay.frame(|frame| {
             let ui = frame.ui();
             ui.window("ImGui Test")
-                .position([w * 0.1, h * 0.1], Condition::FirstUseEver)
-                .size([h * 0.7, h * 0.4], Condition::FirstUseEver)
+                .position([side * 0.1, side * 0.1], Condition::FirstUseEver)
+                .size([side * 0.7, side * 0.4], Condition::FirstUseEver)
                 .build(|| {
                     if ui.button("Click me") {
                         clicks += 1;
@@ -38,6 +39,8 @@ fn main() -> Result<()> {
                     if ui.slider("Value", 0.0, 1.0, &mut value) {
                         println!("value: {value:.3}");
                     }
+                    let (width, height) = frame.size();
+                    ui.text(format!("screen: {width}x{height}"));
                     // 还没有触摸过时，ImGui 的坐标是 -f32::MAX
                     let [x, y] = ui.io().mouse_pos;
                     if x > -1e6 {

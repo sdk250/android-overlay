@@ -10,10 +10,10 @@
 use android_overlay::{ Overlay, Shape };
 
 let mut overlay = Overlay::fullscreen(120.0)?;   // 参数是后备帧率
-let (w, h) = overlay.size();                     // 绘制坐标系的尺寸
 
 loop {
     overlay.frame(|frame| {                      // 等完垂直同步才执行，结束后自动提交并显示
+        let (w, h) = frame.size();               // 绘制坐标系的尺寸，跟着屏幕旋转
         let shapes = [/* Rect / Line / Quad / Circle / Text */];
         frame.draw(&shapes);
     })?;
@@ -40,10 +40,12 @@ overlay.frame(|frame| {
 
 ## 屏幕尺寸
 
-启动时向 SurfaceFlinger 查询一次（`getDisplayState` 的 `layerStackSpaceRect`，Android 10 上是 `getDisplayInfo` 的 `viewportW`、`viewportH`），它已经反映了 `wm size` 的设置。结构体布局是写死的，读到不合理的值就报错退出。取长边作为宽。字号按屏幕高度缩放，线宽由调用方决定。
+向 SurfaceFlinger 查询（`getDisplayState` 的 `layerStackSpaceRect`，Android 10 上是 `getDisplayInfo` 的 `viewportW`、`viewportH`），它已经反映了 `wm size` 的设置。结构体布局是写死的，启动时读到不合理的值就报错退出。字号按屏幕短边缩放，线宽由调用方决定。
 
-- 覆盖层固定为横屏，不支持竖屏。
-- 运行中改变系统分辨率后，要重启程序才会更新。
+覆盖层跟着屏幕旋转，横屏和竖屏都能用：后台线程每 250 ms 查询一次，所以转屏后绘制坐标最多晚这么久更新，每帧要用 `Frame::size` 取当前尺寸。
+
+- 图层是边长等于屏幕长边的正方形，超出屏幕的部分由系统裁掉。这样不用重建图层和交换链，代价是每帧要清空和合成的面积比屏幕大（1080x2400 的屏幕约 2.2 倍），交换链的内存也一样。
+- 运行中把系统分辨率调得比启动时的长边还大，超出图层的部分画不到，要重启程序。
 
 ## 兼容性
 
@@ -76,5 +78,3 @@ cargo ndk -t arm64-v8a -P 29 build --release --example test_pattern
 adb push target/aarch64-linux-android/release/examples/test_pattern /data/local/tmp/
 adb shell /data/local/tmp/test_pattern 10        # 显示 10 秒，shell 权限不够时用 su 0
 ```
-
-竖屏下图层超出屏幕的部分会被裁掉，这是预期行为。

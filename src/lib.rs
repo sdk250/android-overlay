@@ -6,10 +6,10 @@
 //! use android_overlay::{ Overlay, Shape };
 //!
 //! let mut overlay = Overlay::fullscreen(120.0)?;
-//! let (w, h) = overlay.size();
 //! loop {
 //!     overlay.frame(|frame| {
 //!         // 回调在等完垂直同步之后才执行。要显示的数据在这里准备，才是最新的
+//!         let (w, h) = frame.size();   // 跟着屏幕旋转，每帧都可能不同
 //!         frame.draw(&[Shape::Line {
 //!             from: [0.0, 0.0], to: [w as f32, h as f32], color: [1.0, 0.0, 0.0, 1.0], thickness: 3.0,
 //!         }]);
@@ -51,21 +51,27 @@ pub struct Overlay {
     pacer: Pacer,
     /// 调用 `enable_touch` 之后才有
     touch: Option<Receiver<Touch>>,
+    /// 屏幕尺寸的变化
+    sizes: Receiver<(u32, u32)>,
 }
 
 impl Overlay {
-    /// 按当前屏幕的逻辑尺寸创建横屏的全屏覆盖层
+    /// 创建全屏覆盖层，运行中跟着屏幕旋转
     ///
-    /// 尺寸只在这里查询一次：运行中改变系统分辨率，或者转成竖屏，画面不会跟着变。
+    /// 图层是边长等于屏幕长边的正方形，不管屏幕怎么转都能盖住，超出屏幕的部分由系统裁掉。
+    /// 所以不用重建图层和交换链，代价是每帧要清空和合成的面积比屏幕大。
     /// `fallback_fps` 是显示模式为 MAILBOX、又拿不到 AChoreographer 时的后备帧率。
     pub fn fullscreen(fallback_fps: f64) -> Result<Self> {
-        let (width, height) = display::landscape_size()?;
-        info!("display: {width}x{height}");
-        let window = window::create_window(width, height)?;
-        let renderer = Renderer::new(window, width, height)?;
+        let state = display::query()?;
+        let size = (state.width, state.height);
+        let side = state.width.max(state.height);
+        info!("display: {}x{}, layer: {side}x{side}", size.0, size.1);
+        let window = window::create_window(side, side)?;
+        let renderer = Renderer::new(window, side, size)?;
+        let sizes = display::watch(size)?;
         let pacer = Pacer::new(renderer.present_mode == vk::PresentModeKHR::MAILBOX, fallback_fps);
         info!("frame pacing: {}", pacer.describe());
-        Ok(Self { renderer, pacer, touch: None })
+        Ok(Self { renderer, pacer, touch: None, sizes })
     }
 
     /// 开始读取触摸屏，让 ImGui 窗口能响应手指
@@ -77,9 +83,11 @@ impl Overlay {
         Ok(())
     }
 
-    /// 绘制坐标系的尺寸 (宽, 高)，单位像素。原点在左上角，x 向右、y 向下
+    /// 绘制坐标系现在的尺寸 (宽, 高)，单位像素。原点在屏幕当前方向的左上角，x 向右、y 向下
+    ///
+    /// 屏幕旋转后会变，画图时应该用 `Frame::size`
     pub fn size(&self) -> (u32, u32) {
-        (self.renderer.extent.width, self.renderer.extent.height)
+        self.renderer.size()
     }
 
     /// 平均每帧的时长
@@ -93,6 +101,10 @@ impl Overlay {
     pub fn frame<T>(&mut self, build: impl FnOnce(&Frame) -> T) -> Result<T> {
         self.pacer.wait();
         let image = self.renderer.acquire()?;
+        if let Some(size) = self.sizes.try_iter().last() {
+            info!("display: {}x{}", size.0, size.1);
+            self.renderer.resize(size);
+        }
         if let Some(rx) = &self.touch {
             let io = self.renderer.io_mut();
             for touch in rx.try_iter() {

@@ -85,7 +85,7 @@ struct DisplaySymbols {
 extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
     // std::vector<PhysicalDisplayId> 的元素是一个 uint64_t。这是唯一跨库传递的 std 类型：
     // 系统的 libc++ 和 NDK 的布局相同，都是 3 个指针，也同样要通过 x8 返回（见 Sp）。
-    // 内存是系统的 libc++ 分配的，不归我们释放，只查询一次，泄漏可以接受
+    // 内存是系统的 libc++ 分配的，不归我们释放。屏幕状态会被反复查询，所以 token 只取一次，这点泄漏也只有一次
     struct IdList {
         uint64_t* begin = nullptr;
         uint64_t* end = nullptr;
@@ -98,12 +98,15 @@ extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
     using PhysicalToken = Sp (*)(uint64_t id);
     using QueryDisplay = int32_t (*)(const Sp* token, void* out);
 
-    IdList ids = reinterpret_cast<PhysicalIds>(s->physical_ids)();
-    if (ids.begin == ids.end) {
-        fprintf(stderr, "[overlay] 没有物理屏幕\n");
-        return false;
-    }
-    Sp token = reinterpret_cast<PhysicalToken>(s->physical_token)(*ids.begin);
+    // 触摸线程和屏幕监视线程都会调用这里；函数内 static 的初始化是线程安全的
+    static const Sp token = [s] {
+        IdList ids = reinterpret_cast<PhysicalIds>(s->physical_ids)();
+        if (ids.begin == ids.end) {
+            fprintf(stderr, "[overlay] 没有物理屏幕\n");
+            return Sp();
+        }
+        return reinterpret_cast<PhysicalToken>(s->physical_token)(*ids.begin);
+    }();
     if (!token.ptr) {
         fprintf(stderr, "[overlay] getPhysicalDisplayToken 返回空\n");
         return false;
@@ -130,7 +133,7 @@ extern "C" bool overlay_display_size(const DisplaySymbols* s, uint32_t* out) {
 
 // 创建图层，返回可以交给 vkCreateAndroidSurfaceKHR 的 ANativeWindow*；失败返回 nullptr，原因打印到 stderr。
 //
-// w、h 是图层的尺寸，单位是“逻辑显示坐标”的像素：这个坐标系跟着屏幕旋转，横屏时宽 > 高。
+// w、h 是图层的尺寸，单位是“逻辑显示坐标”的像素：这个坐标系跟着屏幕旋转，原点总在当前方向的左上角。
 extern "C" ANativeWindow* overlay_create(uint32_t w, uint32_t h, const OverlaySymbols* s) {
     // ---- 1. 连接 SurfaceFlinger ----
     // 构造函数只初始化成员；真正的连接在 onFirstRef() 里建立，

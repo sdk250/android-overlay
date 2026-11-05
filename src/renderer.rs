@@ -61,6 +61,12 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// 这一帧绘制坐标系的尺寸 (宽, 高)，跟着屏幕旋转。每帧都可能和上一帧不同
+    pub fn size(&self) -> (u32, u32) {
+        let [width, height] = self.ui.io().display_size;
+        (width as u32, height as u32)
+    }
+
     /// 用来画 ImGui 窗口和控件
     pub fn ui(&self) -> &'a imgui::Ui {
         self.ui
@@ -103,21 +109,22 @@ pub(crate) struct Renderer {
     gui: Option<imgui_rs_vulkan_renderer::Renderer>,
     /// 上一帧的时间，算 ImGui 要求的 delta_time
     last_frame: std::time::Instant,
-    /// 交换链图像尺寸，等于图层尺寸
-    pub extent: vk::Extent2D,
+    /// 交换链图像尺寸，等于图层尺寸。图层是正方形的，屏幕只占它左上角的一部分（ImGui 的 display_size）
+    extent: vk::Extent2D,
     /// 实际使用的显示模式。MAILBOX 时 acquire 不会等垂直同步，调用方要自己控制帧率
     pub present_mode: vk::PresentModeKHR,
 }
 
 impl Renderer {
-    /// 在 `window`（window::create_window 的返回值）上初始化 Vulkan，`width`、`height` 是图层尺寸
+    /// 在 `window`（window::create_window 的返回值）上初始化 Vulkan，`side` 是正方形图层的边长，
+    /// `size` 是屏幕当前的尺寸 (宽, 高)
     ///
     /// 中途失败时已创建的对象不会被释放；这只发生在启动阶段，进程随后就退出了。
-    pub fn new(window: NonNull<c_void>, width: u32, height: u32) -> Result<Self> {
-        unsafe { Self::init(window, width, height) }
+    pub fn new(window: NonNull<c_void>, side: u32, size: (u32, u32)) -> Result<Self> {
+        unsafe { Self::init(window, side, size) }
     }
 
-    unsafe fn init(window: NonNull<c_void>, width: u32, height: u32) -> Result<Self> { unsafe {
+    unsafe fn init(window: NonNull<c_void>, side: u32, size: (u32, u32)) -> Result<Self> { unsafe {
         // ---- Instance：加载驱动，启用“从 ANativeWindow 创建 surface”所需的两个扩展 ----
         let entry = ash::Entry::load()
             .map_err(|e| Error(MODULE, format!("load libvulkan.so: {e}").into()))?;
@@ -180,8 +187,8 @@ impl Renderer {
         // 交换链图像尺寸用图层尺寸，而不是 current_extent：在 Android 上，当系统给出 90°/270° 的
         // 变换提示（current_transform）时，current_extent 可能是宽高互换后的值
         let extent = vk::Extent2D {
-            width: width.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
-            height: height.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
+            width: side.clamp(caps.min_image_extent.width, caps.max_image_extent.width),
+            height: side.clamp(caps.min_image_extent.height, caps.max_image_extent.height),
         };
         info!(
             "surface: current_extent={}x{}, current_transform={:?}, using {}x{} + IDENTITY",
@@ -323,9 +330,10 @@ impl Renderer {
         // ---- ImGui：上下文 + 字体，然后创建 Vulkan 后端（它会在这里把字体图集上传成纹理） ----
         let mut imgui = imgui::Context::create();
         imgui.set_ini_filename(None);   // 不要在当前目录写 imgui.ini
-        imgui.io_mut().display_size = [extent.width as f32, extent.height as f32];
+        imgui.io_mut().display_size = [size.0.min(extent.width) as f32, size.1.min(extent.height) as f32];
         imgui.io_mut().display_framebuffer_scale = [1.0, 1.0];
-        let font_size = (extent.height.min(extent.width) as f32 * FONT_SIZE_RATIO).round();
+        // 按屏幕的短边算，不能用图层的边长：那是长边。旋转后短边不变，字号也不用变
+        let font_size = (size.0.min(size.1) as f32 * FONT_SIZE_RATIO).round();
         match std::fs::read(FONT_PATH) {
             Ok(data) => {
                 // 字体图集要在构建纹理时读这块内存，干脆让它活到进程结束
@@ -373,6 +381,18 @@ impl Renderer {
         d.reset_fences(&[self.in_flight]).map_err(vk_err("reset_fences"))?;
         Ok(idx)
     }}
+
+    /// 绘制坐标系的尺寸 (宽, 高)
+    pub(crate) fn size(&self) -> (u32, u32) {
+        let [width, height] = self.imgui.io().display_size;
+        (width as u32, height as u32)
+    }
+
+    /// 屏幕尺寸变了：ImGui 的视口跟着 display_size，只画图层左上角的这一块。
+    /// 分辨率调得比启动时还大时，超出图层的部分画不到
+    pub(crate) fn resize(&mut self, (width, height): (u32, u32)) {
+        self.imgui.io_mut().display_size = [width.min(self.extent.width) as f32, height.min(self.extent.height) as f32];
+    }
 
     /// ImGui 的输入状态，用来喂触摸事件
     pub(crate) fn io_mut(&mut self) -> &mut imgui::Io {

@@ -85,7 +85,7 @@ fn scan_libgui(gui: *mut c_void) -> Result<Plan> {
 
 /// 创建图层，返回它的 ANativeWindow*（不透明指针，交给 Vulkan 用）
 ///
-/// `w`、`h` 是图层在逻辑显示坐标里的尺寸（见 display::landscape_size），之后的绘制坐标也是这个坐标系。
+/// `w`、`h` 是图层在逻辑显示坐标里的尺寸，之后的绘制坐标也是这个坐标系。超出屏幕的部分会被裁掉。
 /// 图层一直存活到进程结束，没有对应的销毁函数。
 pub(crate) fn create_window(w: u32, h: u32) -> Result<NonNull<c_void>> {
     let gui = open("libgui.so")?;

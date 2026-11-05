@@ -6,6 +6,8 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::mpsc::{ self, Receiver };
+use std::time::Duration;
 
 use crate::error::{ Error, Result };
 use crate::window::{ open, symbol };
@@ -14,6 +16,8 @@ use crate::window::{ open, symbol };
 const MODULE: &str = "Display";
 /// 合理的屏幕边长上限。超过它说明结构体布局和预想的不一样
 const MAX_SIDE: u32 = 16384;
+/// 多久查询一次屏幕尺寸。屏幕旋转后，绘制坐标最多晚这么久才更新
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 const PHYSICAL_IDS: &str = "_ZN7android21SurfaceComposerClient21getPhysicalDisplayIdsEv";
 /// Android 11 起参数是 PhysicalDisplayId，之前是 uint64_t。两者都放在 x0
@@ -53,13 +57,24 @@ pub(crate) struct State {
 }
 
 
-/// 横屏下的屏幕逻辑尺寸 (宽, 高)，宽 ≥ 高
+/// 启动监视线程，屏幕尺寸和 `size` 不同时把新尺寸发出来。线程一直运行到进程结束
 ///
-/// 图层的位置和大小用的是“逻辑显示坐标”：它跟着屏幕旋转。查询结果是当前方向的尺寸，
-/// 这里直接取长边作为宽。这样即使启动时手机还是竖屏，之后进入横屏应用时图层也是对的。
-pub(crate) fn landscape_size() -> Result<(u32, u32)> {
-    let state = query()?;
-    Ok((state.width.max(state.height), state.width.min(state.height)))
+/// 查询要走 binder，放在单独的线程里，不占用绘制线程的时间。查询失败时当作没有变化。
+pub(crate) fn watch(mut size: (u32, u32)) -> Result<Receiver<(u32, u32)>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("display".into())
+        .spawn(move || loop {
+            std::thread::sleep(WATCH_INTERVAL);
+            let Ok(state) = query() else { continue };
+            let current = (state.width, state.height);
+            if current != size {
+                size = current;
+                if tx.send(current).is_err() { break; }
+            }
+        })
+        .map_err(|e| Error(MODULE, format!("spawn thread: {e}").into()))?;
+    Ok(rx)
 }
 
 /// 向 SurfaceFlinger 查询屏幕当前的状态
