@@ -69,14 +69,16 @@ GUI_SO=/path/libgui.so cargo test --lib offline -- --ignored --nocapture
 ## 构建和测试
 
 ```sh
-cargo ndk -t arm64-v8a -P 29 build --release   # 在 Android 目标上构建
+cargo ndk -t arm64-v8a build --release         # 在 Android 目标上构建
 cargo test --lib                               # 在开发机上运行单元测试
 ```
+
+不需要指定 `-P`：用到的 API 29 接口（`ASurfaceTransaction`、`AChoreographer_postFrameCallback64`）都在运行时查找。运行时要求 Android 10 及以上，更低的版本会在 `Overlay::fullscreen` 返回错误。
 
 `examples/test_pattern.rs` 用来检查图层是否铺满屏幕：贴着四边画红框，对角线从四个角出发，正中显示屏幕尺寸。
 
 ```sh
-cargo ndk -t arm64-v8a -P 29 build --release --example test_pattern
+cargo ndk -t arm64-v8a build --release --example test_pattern
 adb push target/aarch64-linux-android/release/examples/test_pattern /data/local/tmp/
 adb shell /data/local/tmp/test_pattern 10        # 显示 10 秒，shell 权限不够时用 su 0
 ```

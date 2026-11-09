@@ -6,21 +6,30 @@
 //! 每个刷新周期正好画一帧，而且时机固定。
 //!
 //! AChoreographer 依赖当前线程的 ALooper：先 ALooper_prepare，再用 ALooper_pollOnce 等回调。
+//!
+//! AChoreographer 的函数在运行时用 dlsym 查找，而不是链接时绑定：postFrameCallback64 是 API 29 才有的，
+//! 链接时绑定的话，用 cargo ndk 默认的 API 21 构建会链接失败。查不到时退回固定帧率。
 
 use std::ffi::{ c_int, c_void };
 use std::sync::atomic::{ AtomicI64, Ordering };
 
+use crate::window::{ open, symbol };
+
 
 unsafe extern "C" {
+    // ALooper 从 API 9 起就有，可以直接链接
     fn ALooper_prepare(opts: c_int) -> *mut c_void;
     fn ALooper_pollOnce(timeout_ms: c_int, out_fd: *mut c_int, out_events: *mut c_int, out_data: *mut *mut c_void) -> c_int;
-    fn AChoreographer_getInstance() -> *mut c_void;
-    fn AChoreographer_postFrameCallback64(
-        choreographer: *mut c_void,
-        callback: extern "C" fn(frame_time_nanos: i64, data: *mut c_void),
-        data: *mut c_void,
-    );
 }
+
+/// AChoreographer_getInstance（API 24）
+type GetInstance = unsafe extern "C" fn() -> *mut c_void;
+/// AChoreographer_postFrameCallback64（API 29）
+type PostFrameCallback64 = unsafe extern "C" fn(
+    choreographer: *mut c_void,
+    callback: extern "C" fn(frame_time_nanos: i64, data: *mut c_void),
+    data: *mut c_void,
+);
 
 /// 回调里把这次垂直同步的时间戳写进 data 指向的 AtomicI64
 extern "C" fn on_frame(frame_time_nanos: i64, data: *mut c_void) {
@@ -31,17 +40,23 @@ extern "C" fn on_frame(frame_time_nanos: i64, data: *mut c_void) {
 /// 只能在创建它的线程上使用（ALooper 和 AChoreographer 都是线程相关的）
 pub struct Vsync {
     choreographer: *mut c_void,
+    post: PostFrameCallback64,
     /// 回调写入的时间戳；0 表示还没触发。放在 Box 里保证地址固定
     fired: Box<AtomicI64>,
 }
 
 impl Vsync {
-    /// 当前线程拿不到 AChoreographer 时返回 None，调用方应退回按固定帧率 sleep
+    /// 系统没有这两个函数、或者当前线程拿不到 AChoreographer 时返回 None，调用方应退回按固定帧率 sleep
     pub fn new() -> Option<Self> {
+        let android = open("libandroid.so").ok()?;
+        let get_instance = symbol(android, "AChoreographer_getInstance").ok()?;
+        let post = symbol(android, "AChoreographer_postFrameCallback64").ok()?;
         unsafe {
+            let get_instance: GetInstance = std::mem::transmute(get_instance);
+            let post: PostFrameCallback64 = std::mem::transmute(post);
             ALooper_prepare(0);
-            let choreographer = AChoreographer_getInstance();
-            (!choreographer.is_null()).then(|| Self { choreographer, fired: Box::new(AtomicI64::new(0)) })
+            let choreographer = get_instance();
+            (!choreographer.is_null()).then(|| Self { choreographer, post, fired: Box::new(AtomicI64::new(0)) })
         }
     }
 
@@ -50,7 +65,7 @@ impl Vsync {
         self.fired.store(0, Ordering::Relaxed);
         let data = &*self.fired as *const AtomicI64 as *mut c_void;
         unsafe {
-            AChoreographer_postFrameCallback64(self.choreographer, on_frame, data);
+            (self.post)(self.choreographer, on_frame, data);
             loop {
                 // 回调在 pollOnce 内部、当前线程上执行
                 ALooper_pollOnce(-1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
