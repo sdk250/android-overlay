@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::OnceLock;
 use std::sync::mpsc::{ self, Receiver };
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ const DISPLAY_INFO: &str = "_ZN7android21SurfaceComposerClient14getDisplayInfoER
 
 /// 和 cpp/overlay.cpp 的 DisplaySymbols 一一对应
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct DisplaySymbols {
     physical_ids: *mut c_void,
     physical_token: *mut c_void,
@@ -39,6 +41,10 @@ struct DisplaySymbols {
     display_state: *mut c_void,
     display_info: *mut c_void,
 }
+
+// 只是几个函数地址，libgui 一直加载着，任何线程都能用
+unsafe impl Send for DisplaySymbols {}
+unsafe impl Sync for DisplaySymbols {}
 
 unsafe extern "C" {
     /// 定义在 cpp/overlay.cpp。成功时写入 [宽, 高, 旋转] 并返回 true，失败原因打印在 stderr
@@ -78,7 +84,21 @@ pub(crate) fn watch(mut size: (u32, u32)) -> Result<Receiver<(u32, u32)>> {
 }
 
 /// 向 SurfaceFlinger 查询屏幕当前的状态
+///
+/// 监视线程每 250 ms、触摸线程每次按下都会调用，所以符号只解析一次
 pub(crate) fn query() -> Result<State> {
+    static SYMBOLS: OnceLock<Result<DisplaySymbols>> = OnceLock::new();
+    let symbols = SYMBOLS.get_or_init(resolve).clone()?;
+
+    let mut out = [0u32; 3];
+    if !unsafe { overlay_display_size(&symbols, out.as_mut_ptr()) } {
+        return Err(Error(MODULE, "cannot query the display state, see stderr.".into()));
+    }
+    validate(out).ok_or_else(|| Error(MODULE, format!("implausible display state {out:?}").into()))
+}
+
+/// 查找查询屏幕要用的符号
+fn resolve() -> Result<DisplaySymbols> {
     let gui = open("libgui.so")?;
     let optional = |name: &str| symbol(gui, name).unwrap_or(null_mut());
 
@@ -92,12 +112,7 @@ pub(crate) fn query() -> Result<State> {
     if symbols.display_state.is_null() && symbols.display_info.is_null() {
         return Err(Error(MODULE, "libgui has neither getDisplayState nor getDisplayInfo".into()));
     }
-
-    let mut out = [0u32; 3];
-    if !unsafe { overlay_display_size(&symbols, out.as_mut_ptr()) } {
-        return Err(Error(MODULE, "cannot query the display state, see stderr.".into()));
-    }
-    validate(out).ok_or_else(|| Error(MODULE, format!("implausible display state {out:?}").into()))
+    Ok(symbols)
 }
 
 /// 检查读出来的值是否合理

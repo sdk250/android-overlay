@@ -3,7 +3,7 @@
 //! Vulkan 部分（实例、交换链、RenderPass、同步）自己管理；真正的绘制交给 Dear ImGui：
 //! 每帧把 `Shape` 列表写进 ImGui 的背景绘制列表，再由 imgui-rs-vulkan-renderer
 //! 用它自带的图形管线（shader + 顶点缓冲 + 字体纹理）录进我们的命令缓冲。
-//! 不创建任何 ImGui 窗口，也不处理输入，只把它当作 2D 绘图库用。
+//! 调用方也可以在回调里用 ImGui 画窗口和控件（`Frame::ui`），触摸输入由 lib.rs 喂给 ImGui。
 //!
 //! 坐标系是图层的坐标系：逻辑显示坐标（横屏时就是游戏画面的坐标），原点在左上角，x 向右、y 向下，单位像素。
 //!
@@ -54,6 +54,9 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     /// 画一组图形。可以调用多次，后画的盖在先画的上面；所有图形都在 ImGui 窗口下面
+    ///
+    /// 图形画在 ImGui 的背景绘制列表里。调用方自己通过 `ui().get_background_draw_list()` 拿着它不放时，
+    /// 调用这里会 panic（imgui-rs 同一时间只允许存在一个）
     pub fn draw(&self, shapes: &[Shape]) {
         let list = self.ui.get_background_draw_list();
         for shape in shapes {
@@ -347,6 +350,10 @@ impl Renderer {
                 }]);
             }
         }
+        // 一个绘制列表超过 65536 个顶点时，16 位索引不够用，ImGui 会直接 assert 让进程 abort（release 里也是）。
+        // 声明后端支持 vtx_offset，ImGui 就会把长列表拆成多段；imgui-rs-vulkan-renderer 的 cmd_draw 用了 vtx_offset。
+        // 文字是大头：每个字符带描边要画 5 遍，约 20 个顶点
+        imgui.io_mut().backend_flags.insert(imgui::BackendFlags::RENDERER_HAS_VTX_OFFSET);
         // ImGui 窗口的边距、控件尺寸默认是按 13 像素的字号设计的，要跟着字号放大，手指才点得到
         imgui.style_mut().scale_all_sizes(font_size / 13.0);
         // in_flight_frames = 1：我们只有一个命令缓冲和一个 fence，每帧开始前都等上一帧做完，
@@ -373,12 +380,11 @@ impl Renderer {
         // ① 等上一帧的 GPU 工作结束，命令缓冲才能重录
         d.wait_for_fences(&[self.in_flight], true, u64::MAX).map_err(vk_err("wait_for_fences"))?;
 
-        // ② 向交换链要一张空闲图像。fence 放在 acquire 成功之后再重置：
-        //    如果 acquire 失败就直接返回，fence 仍是已触发状态，下一帧不会卡死
+        // ② 向交换链要一张空闲图像。fence 要等到马上提交时才重置（见 render），
+        //    否则中间任何一步失败，fence 都不会再被触发，下一帧会永远卡在 wait_for_fences
         let (idx, _suboptimal) = self.swapchain_fn
             .acquire_next_image(self.swapchain, u64::MAX, self.image_ready, vk::Fence::null())
             .map_err(vk_err("acquire_next_image"))?;
-        d.reset_fences(&[self.in_flight]).map_err(vk_err("reset_fences"))?;
         Ok(idx)
     }}
 
@@ -400,6 +406,10 @@ impl Renderer {
     }
 
     /// 整屏清成透明，画出 `build` 里的内容，提交并显示。返回 `build` 的返回值
+    ///
+    /// ImGui 后端录制失败（比如引用了不存在的纹理）时，这一帧照样提交、显示，最后再返回错误：
+    /// 图像、image_ready 和 fence 都要回到正常状态，调用方忽略这个错误继续画下一帧也不会卡死。
+    /// Vulkan 自身的调用失败一般意味着设备丢失，直接返回
     pub(crate) fn render<T>(&mut self, idx: u32, build: impl FnOnce(&Frame) -> T) -> Result<T> { unsafe {
         // ImGui 生成本帧的顶点数据（纯 CPU 工作）
         let now = std::time::Instant::now();
@@ -426,10 +436,11 @@ impl Renderer {
                 .clear_values(&transparent),
             vk::SubpassContents::INLINE,
         );
-        if let Some(gui) = self.gui.as_mut() {
-            gui.cmd_draw(self.cmd, draw_data)
-                .map_err(|e| Error(MODULE, format!("imgui cmd_draw: {e}").into()))?;
-        }
+        let drawn = match self.gui.as_mut() {
+            Some(gui) => gui.cmd_draw(self.cmd, draw_data)
+                .map_err(|e| Error(MODULE, format!("imgui cmd_draw: {e}").into())),
+            None => Ok(()),
+        };
         d.cmd_end_render_pass(self.cmd);
         d.end_command_buffer(self.cmd).map_err(vk_err("end_command_buffer"))?;
 
@@ -443,6 +454,7 @@ impl Renderer {
             .wait_dst_stage_mask(&stages)
             .command_buffers(&cmds)
             .signal_semaphores(&signal)];
+        d.reset_fences(&[self.in_flight]).map_err(vk_err("reset_fences"))?;
         d.queue_submit(self.queue, &submit, self.in_flight).map_err(vk_err("queue_submit"))?;
 
         // ⑤ 显示：等 render_done[idx] 后把图像交给 SurfaceFlinger
@@ -455,7 +467,7 @@ impl Renderer {
                 .swapchains(&swapchains)
                 .image_indices(&indices),
         ).map_err(vk_err("queue_present"))?;
-        Ok(output)
+        drawn.map(|()| output)
     }}
 }
 

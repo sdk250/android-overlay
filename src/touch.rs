@@ -219,6 +219,8 @@ fn read_device(mut file: File, range: Range, tx: Sender<Touch>) {
     let mut actions = Vec::new();
     // 按下时查询一次屏幕状态，这根手指抬起之前都用它
     let mut state = None;
+    // 按下时没查到屏幕状态：这根手指的事件全部丢掉。只丢 Move 的话，Down 会落在上一根手指的位置，可能误触按钮
+    let mut skipping = false;
     while let Ok(n) = file.read(&mut buf) {
         for e in buf[..n].chunks_exact(EVENT_SIZE) {
             let ty = u16::from_le_bytes([e[16], e[17]]);
@@ -229,12 +231,20 @@ fn read_device(mut file: File, range: Range, tx: Sender<Touch>) {
         for action in actions.drain(..) {
             let touch = match action {
                 Action::Move(x, y) => {
-                    if state.is_none() { state = display::query().ok(); }
+                    if state.is_none() && !skipping {
+                        state = display::query().ok();
+                        skipping = state.is_none();
+                    }
                     let Some(s) = state else { continue };
                     Touch::Move(to_layer(x, y, range, s))
                 }
+                Action::Down if skipping => continue,
                 Action::Down => Touch::Down,
-                Action::Up => { state = None; Touch::Up }
+                Action::Up => {
+                    state = None;
+                    if std::mem::take(&mut skipping) { continue; }
+                    Touch::Up
+                }
             };
             if tx.send(touch).is_err() { return; }
         }

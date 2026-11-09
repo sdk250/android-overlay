@@ -53,10 +53,12 @@ overlay.frame(|frame| {
 
 | 系统 | 架构 | 验证环境 |
 |---|---|---|
-| Android 17（SDK 37） | arm64 | SDK 模拟器；真机只测过 ImGui 示例 |
+| Android 17（SDK 37） | arm64 | SDK 模拟器；Pixel 7 Pro 真机 |
 | Android 16（SDK 36） | arm64 | SDK 模拟器 |
 | Android 13（SDK 33） | arm64 | SDK 模拟器 |
 | Android 10（SDK 29） | arm64 | SDK 模拟器 |
+
+跟随旋转（正方形图层）只在 Android 17 上验证过；Android 10、13、16 验证的是之前固定横屏的版本。
 
 其他版本没有验证过，也可能符号名相同但行为不同。可以把设备上的 `libgui.so` 拉下来，不运行程序先看扫描结果：
 

@@ -4,7 +4,8 @@
 //   - 这部分放在 C++ 里，是因为 sp<T> 的返回值要通过 x8 传递（见 Sp），Rust 表达不了；
 //   - AArch64 上，C++ 成员函数就是“第一个参数是 this”的普通函数；
 //   - 对象的真实大小未知，一律用一块“足够大”的清零内存代替，再调用它自己的构造函数；
-//   - 和 libgui 之间只传指针和整数，不传任何 std 类型（libgui 用的是系统 libc++，我们用的是 NDK 的）。
+//   - 和 libgui 之间基本只传指针和整数（libgui 用的是系统 libc++，我们用的是 NDK 的）。
+//     唯一的例外是 getPhysicalDisplayIds 返回的 std::vector，见 overlay_display_size。
 #include <android/native_window.h>
 
 #include <atomic>

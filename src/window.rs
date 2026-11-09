@@ -3,7 +3,7 @@
 use std::ffi::{ CString, c_char, c_int, c_void };
 use std::ptr::{ NonNull, null_mut };
 
-use tracing::info;
+use tracing::{ info, warn };
 
 use crate::error::{ Error, Result };
 use crate::gui_symbols::{ self, CLIENT_CTOR, Plan, SET_LAYER, SHOW };
@@ -95,8 +95,9 @@ pub(crate) fn create_window(w: u32, h: u32) -> Result<NonNull<c_void>> {
     let plan = scan_libgui(gui)?;
     info!("createSurface: {} (parent {:?})", plan.create_surface, plan.parent);
     if plan.set_trusted.is_none() {
-        // Android 12 之前没有这个接口，也不需要；之后的版本如果走到这里，触摸可能穿不过去
-        info!("no setTrustedOverlay(bool), the layer is not marked as a trusted overlay");
+        // Android 12 之前没有这个接口，也不需要；之后的版本如果走到这里，下面的应用可能收不到触摸
+        warn!("no setTrustedOverlay(bool), the layer is not marked as a trusted overlay; \
+               on Android 12+ apps below it may not receive touches");
     }
 
     let symbols = OverlaySymbols {

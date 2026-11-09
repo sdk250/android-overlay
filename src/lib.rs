@@ -97,7 +97,8 @@ impl Overlay {
 
     /// 画一帧：等到下一次垂直同步，拿一张交换链图像，执行 `build`，然后整屏清成透明，把 `build` 画的内容显示出来
     ///
-    /// 返回 `build` 的返回值。`build` 什么都不画时，显示的就是一帧空画面
+    /// 返回 `build` 的返回值。`build` 什么都不画时，显示的就是一帧空画面。
+    /// ImGui 绘制出错时，这一帧照样提交，再返回错误，可以忽略它继续画下一帧
     pub fn frame<T>(&mut self, build: impl FnOnce(&Frame) -> T) -> Result<T> {
         self.pacer.wait();
         let image = self.renderer.acquire()?;

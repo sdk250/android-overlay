@@ -23,7 +23,7 @@ fn main() -> Result<()> {
             Shape::Rect { rect: [4.0, 4.0, w - 4.0, h - 4.0], color: red, thickness: 8.0, fill: None },
             Shape::Line { from: [0.0, 0.0], to: [w, h], color: green, thickness: 3.0 },
             Shape::Line { from: [w, 0.0], to: [0.0, h], color: green, thickness: 3.0 },
-            Shape::Circle { center: [w / 2.0, h / 2.0], radius: h / 4.0, color: yellow, thickness: 4.0 },
+            Shape::Circle { center: [w / 2.0, h / 2.0], radius: w.min(h) / 4.0, color: yellow, thickness: 4.0 },
             Shape::Quad {
                 points: [[w / 8.0, h / 8.0], [w / 4.0, h / 8.0], [w / 4.0, h / 4.0], [w / 8.0, h / 4.0]],
                 color: [0.0, 0.5, 1.0, 0.5],
